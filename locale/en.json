@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Read aloud",
+    "description": "Speak every reply with local Qwen3-TTS, Edge, CosyVoice, GPT-SoVITS and other backends, with auto-read and chunked playback."
+  }
+}

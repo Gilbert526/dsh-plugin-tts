@@ -17,6 +17,7 @@
   ],
   "version": "0.11.0",
   "type": "module",
+  "icon": "icon.svg",
   "engines": {
     "node": ">=22"
   },
@@ -27,10 +28,13 @@
     },
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "lib/",
+    "locale/*.json",
+    "icon.svg",
     "rvc-server.py",
     "cordis.patch.yml",
     "docs/USER-GUIDE.md",
