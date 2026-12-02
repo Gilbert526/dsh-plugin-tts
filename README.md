@@ -34,9 +34,9 @@
 > - Moved the selection-read chip below the selection so it no longer overlaps DSH's native quote toolbar
 > - Extracted one shared helper for the write-temp-wav tail used by all five local backends
 >
-> **Why**: I wanted a local voice I could shape myself, pin down once, and use without starting a service by hand every time.
+> **Motivation**: The original plugin has no `Qwen3-TTS` backend, and its local engines must be started and stopped by hand. This fork adds the backend and ties engine lifecycle to the auto-read toggle.
 >
-> **Full disclosure**: this is a wish-driven fork. The requirements, direction and trade-offs are mine; the code was written by AI, and I have not written any of it myself. The upstream design and structure belong to the original author — this is only an addition on top.
+> **AI disclosure**: this is a vibe-coded fork. The requirements, direction and trade-offs are mine; the code was written by AI — it has been exercised by tests, but no human has reviewed it line by line. The upstream design and structure belong to the original author — this is only an addition on top.
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/1624318455/dsh-plugin-tts/main/assets/social-preview.png">
