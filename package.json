@@ -35,6 +35,7 @@
     "lib/",
     "locale/*.json",
     "icon.svg",
+    "services/",
     "rvc-server.py",
     "cordis.patch.yml",
     "docs/USER-GUIDE.md",
