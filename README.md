@@ -5,7 +5,7 @@
 <h1 align="center">dsh-plugin-tts</h1>
 
 <p align="center">
-  Read every DeepSeek Harness reply aloud — <b>7 TTS backends, one settings panel</b>.<br />
+  Read every DeepSeek Harness reply aloud — <b>8 TTS backends, one settings panel</b>.<br />
   Start free with Edge; clone any voice locally when you want one.
 </p>
 
@@ -21,6 +21,22 @@
 <p align="center">
   <b>English</b> · <a href="README.zh.md">简体中文</a>
 </p>
+
+> **This is a fork of [`@memef1f1y/dsh-plugin-tts`](https://github.com/1624318455/dsh-plugin-tts)**
+>
+> Forked from upstream **v0.11.0** (2026-11-28, commit `fc3687f`). The logo, badges, and the vast majority of the code and docs are the original author's work; this fork only adds the following.
+>
+> **What changed**
+>
+> - Added an 8th backend, **Qwen3-TTS** (local, zero-shot clone from a reference clip), with a runnable reference service at [`services/qwen_tts_server.py`](services/qwen_tts_server.py)
+> - Local engines now start and stop in step with the auto-read toggle
+> - Fixed the provider selection being silently reset to Edge TTS (a missing allowlist entry)
+> - Moved the selection-read chip below the selection so it no longer overlaps DSH's native quote toolbar
+> - Extracted one shared helper for the write-temp-wav tail used by all five local backends
+>
+> **Why**: I wanted a local voice I could shape myself, pin down once, and use without starting a service by hand every time.
+>
+> **Full disclosure**: this is a wish-driven fork. The requirements, direction and trade-offs are mine; the code was written by AI, and I have not written any of it myself. The upstream design and structure belong to the original author — this is only an addition on top.
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/1624318455/dsh-plugin-tts/main/assets/social-preview.png">
@@ -64,7 +80,7 @@ dsh-market UI works too — search for the package name.
 > register the same loader entry id (`tts`), and the installer rolls back on a
 > duplicate instead of overwriting.
 
-## Seven backends, one settings panel
+## Eight backends, one settings panel
 
 Switch provider in **Settings → dsh-plugin-tts** (older dsh builds: Settings → Plugins → dsh-plugin-tts). Only the first row needs nothing installed.
 
@@ -77,11 +93,13 @@ Switch provider in **Settings → dsh-plugin-tts** (older dsh builds: Settings �
 | **Breeze TTS 2** | your machine | local `breeze_infer.api` service (7860) | a reference clip + transcript, or a voice description |
 | **CosyVoice 2.0** | your machine | local `cosy-server.py` (7890) | a prompt clip + its transcript |
 | **GPT-SoVITS** | your machine | local `api_v2.py` (9880) | a reference clip |
+| **Qwen3-TTS** ✨ | your machine | your own [`services/qwen_tts_server.py`](services/qwen_tts_server.py) (7890) | a reference clip (≈3 s) |
 
 Each local backend needs its service package running; Edge and Cloud do not.
 Ports are the defaults and are editable in the panel. CPU is enough for RVC,
 Index-TTS2, CosyVoice and GPT-SoVITS; **Breeze TTS 2 is the exception** — it
 needs an NVIDIA CUDA GPU (≈12 GB VRAM recommended, 24 GB for `--fast-all`).
+**Qwen3-TTS also wants an NVIDIA GPU**; its 0.6B tier is comfortable on 12 GB.
 Apple Silicon MPS or an NVIDIA GPU just makes the CPU-capable engines faster.
 
 **Not sure which to pick?**
@@ -96,6 +114,7 @@ Apple Silicon MPS or an NVIDIA GPU just makes the CPU-capable engines faster.
 | Bilingual zh/en with an NVIDIA GPU (official low-latency streaming; still slow on 12 GB) | **Breeze TTS 2** |
 | Cross-lingual clone (e.g. Japanese clip → Chinese speech) | **Index-TTS2** (cleanest accent in our tests; Breeze works but keeps the reference accent) |
 | Paid cloud voices / no local install | **Google Cloud TTS** |
+| A local voice that is **reproducible** — same text always yields the same audio | **Qwen3-TTS** (fixed seed) |
 
 The RVC panel takes a service URL (default `http://127.0.0.1:4892`), a source
 voice, a model `.pth` and an optional `.index`, plus a collapsed advanced panel
@@ -107,7 +126,21 @@ without an index file.
 [RVC](docs/RVC-GUIDE.md) · [Index-TTS2](docs/INDEX-TTS2-GUIDE.md) ·
 [Breeze TTS 2](docs/BREEZE-GUIDE.md) ·
 [CosyVoice](docs/COSYVOICE-GUIDE.md) · [GPT-SoVITS](docs/GPT-SOVITS-GUIDE.md) ·
-[Cloud](docs/CLOUD-GUIDE.md)
+[Qwen3-TTS](services/README.md) · [Cloud](docs/CLOUD-GUIDE.md)
+
+## Qwen3-TTS (added by this fork)
+
+Local zero-shot cloning from a **≈3 second** reference clip — that is the length Qwen3-TTS's Base model is designed for, and longer is not better. What sets it apart from the other local engines: **with a fixed seed, the same text always produces byte-identical audio**. If you want a voice you shape once and keep, that is the property that matters.
+
+This repo ships a runnable reference implementation: [`services/qwen_tts_server.py`](services/qwen_tts_server.py), documented in [`services/README.md`](services/README.md). Three steps:
+
+1. Install the dependencies (**CUDA torch has to come from PyTorch's own index**; the PyPI build is CPU-only)
+2. Drop your reference clip at `services/example.wav` and put its exact transcript in `QWEN_TTS_REF_TEXT`
+3. `python qwen_tts_server.py`, then pick **Qwen3-TTS** in the panel and point it at `http://127.0.0.1:7890`
+
+The script defaults to the 0.6B tier: audibly near-identical to 1.7B, distinctly faster.
+
+> This backend only covers the "read" half: the plugin sends requests, the model and the voice live in your service. To use a different speech model, implement the same shape — `GET /health`, `GET /voices`, `POST /tts`.
 
 ## What you get
 
@@ -414,6 +447,7 @@ Copy-Item lib/* $env:USERPROFILE\.dsh\profiles\web\node_modules\@memef1f1y\dsh-p
 | [CosyVoice guide](docs/COSYVOICE-GUIDE.md) | Local zero-shot prompt cloning (CosyVoice-2.0-0.5B) |
 | [GPT-SoVITS guide](docs/GPT-SOVITS-GUIDE.md) | Direct local `api_v2.py /tts`, reference cloning, payload contract |
 | [Cloud guide](docs/CLOUD-GUIDE.md) | Paid Google voices, API key, usage and billing |
+| [Qwen3-TTS service](services/README.md) | Local zero-shot cloning; reference clip, transcript, model tier, seed |
 | [Edge guide](docs/EDGE-GUIDE.md) | The default online path |
 | [Chunked playback design](https://github.com/1624318455/dsh-plugin-tts/blob/main/docs/adaptive-chunked-playback.md) | How gapless long reads work (source repo only) |
 | [Host contract](https://github.com/1624318455/dsh-plugin-tts/blob/main/docs/HOST-CONTRACT.md) | The Host-side route contract, for anyone extending the API (source repo only) |

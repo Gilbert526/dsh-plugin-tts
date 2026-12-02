@@ -1,6 +1,6 @@
 {
   "name": "@memef1f1y/dsh-plugin-tts",
-  "description": "DSH 消息朗读插件：7 种 TTS 后端（Edge / Google Cloud / RVC / Index-TTS2 / Breeze TTS 2 / CosyVoice / GPT-SoVITS），自动朗读、选区朗读、长文分块无缝播放、本机服务启动与模型扫描",
+  "description": "DSH 消息朗读插件：8 种 TTS 后端（Edge / Google Cloud / RVC / Index-TTS2 / Breeze TTS 2 / CosyVoice / GPT-SoVITS / Qwen3-TTS），自动朗读、选区朗读、长文分块无缝播放、本机服务启动与模型扫描",
   "keywords": [
     "dsh",
     "deepseek-harness",

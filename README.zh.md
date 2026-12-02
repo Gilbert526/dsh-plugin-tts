@@ -5,7 +5,7 @@
 <h1 align="center">dsh-plugin-tts</h1>
 
 <p align="center">
-  给 DeepSeek Harness 的每条回复加朗读——<b>7 种 TTS 后端，一个设置面板</b>。<br />
+  给 DeepSeek Harness 的每条回复加朗读——<b>8 种 TTS 后端，一个设置面板</b>。<br />
   先用免费的 Edge 开箱即用，想要谁的音色再在本机克隆。
 </p>
 
@@ -21,6 +21,22 @@
 <p align="center">
   <a href="README.md">English</a> · <b>简体中文</b>
 </p>
+
+> **这是 [`@memef1f1y/dsh-plugin-tts`](https://github.com/1624318455/dsh-plugin-tts) 的 fork**
+>
+> 分叉自上游 **v0.11.0**（2026-11-28，提交 `fc3687f`）。logo、徽章、绝大部分代码与文档都出自原作者；这个 fork 只做了下面这些增补。
+>
+> **改了什么**
+>
+> - 新增第 8 种后端 **Qwen3-TTS**（本地，参考音频零样本克隆），附带可直接运行的参考服务 [`services/qwen_tts_server.py`](services/qwen_tts_server.py)
+> - 本地后端的服务启停与「自动朗读」开关联动：开播时自动拉起，关掉时回收
+> - 修复选择会被重置回 Edge TTS 的问题（provider 白名单漏项）
+> - 选区朗读浮钮移到选区下方，避开 DSH 原生的引用浮条
+> - 抽出统一的落盘函数，五个本地后端的临时文件逻辑合并为一处
+>
+> **动机**：想要一条能自己捏、能固定下来的本地声线，并且不必每次手动起服务。
+>
+> **坦白**：这是一个「许愿」式的 fork。需求、方向和取舍由我提出，代码由 AI 编写，我本人没有实际写过这些代码。上游的设计与结构属于原作者，这里只是在其上做加法。
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/1624318455/dsh-plugin-tts/main/assets/social-preview.png">
@@ -58,7 +74,7 @@ dsh plugin --profile web add "file:/path/to/dsh-plugin-tts"
 > 换来源前先卸载已有的：三种方式注册的是同一个 loader 条目 id（`tts`），
 > 安装器遇到重复 id 会直接回滚，不会覆盖。
 
-## 七种音色后端，一个设置面板
+## 八种音色后端，一个设置面板
 
 在 **设置 → dsh-plugin-tts**（新版 dsh；老版本：设置 → 插件 → dsh-plugin-tts）里切换。只有第一行不需要装任何东西。
 
@@ -71,11 +87,12 @@ dsh plugin --profile web add "file:/path/to/dsh-plugin-tts"
 | **Breeze TTS 2** | 本机 | 本机 `breeze_infer.api`（7860） | 参考音频 + 文字稿，或一段声音描述 |
 | **CosyVoice 2.0** | 本机 | 本机 `cosy-server.py`（7890） | 提示音频 + 对应文字稿 |
 | **GPT-SoVITS** | 本机 | 本机 `api_v2.py`（9880） | 一段参考音频 |
+| **Qwen3-TTS** ✨ | 本机 | 自备 [`services/qwen_tts_server.py`](services/qwen_tts_server.py)（7890） | 一段参考音频（约 3 秒） |
 
 本地后端各自需要自己的服务包跑起来，Edge 与 Cloud 不需要。端口是默认值，面板里可改。
 RVC / Index-TTS2 / CosyVoice / GPT-SoVITS **CPU 就能跑**，Apple Silicon 的 MPS 或
 NVIDIA GPU 只是更快；**Breeze TTS 2 例外**，需要 NVIDIA CUDA 显卡（建议约 12 GB 显存，
-`--fast-all` 需 24 GB）。
+`--fast-all` 需 24 GB）；**Qwen3-TTS 也建议用 NVIDIA 显卡**，0.6B 档位在 12 GB 显存上很轻松。
 
 **不知道选哪个？**
 
@@ -89,6 +106,7 @@ NVIDIA GPU 只是更快；**Breeze TTS 2 例外**，需要 NVIDIA CUDA 显卡（
 | 中英双语、有 NVIDIA 显卡（官方低延迟流式；12 GB 卡上仍偏慢） | **Breeze TTS 2** |
 | 跨语言克隆（如日语参考读中文） | **Index-TTS2**（实测口音最干净；Breeze 也能读但会带参考口音） |
 | 付费云端音色 / 不想本机装 | **Google Cloud TTS** |
+| 想要一条**能复现、定下来就不变**的本地声线 | **Qwen3-TTS**（固定 seed，同文本必同音频） |
 
 RVC 面板填这些：服务地址（默认 `http://127.0.0.1:4892`）、原声来源、模型 `.pth`、
 可选 `.index`，以及一个折叠的高级参数面板（说话人 ID、f0 方法、变调、索引权重、
@@ -97,7 +115,21 @@ RVC 面板填这些：服务地址（默认 `http://127.0.0.1:4892`）、原声�
 → 各后端指南：[Edge](docs/EDGE-GUIDE.md) · [RVC](docs/RVC-GUIDE.md) ·
 [Index-TTS2](docs/INDEX-TTS2-GUIDE.md) · [Breeze TTS 2](docs/BREEZE-GUIDE.md) ·
 [CosyVoice](docs/COSYVOICE-GUIDE.md) · [GPT-SoVITS](docs/GPT-SOVITS-GUIDE.md) ·
-[Cloud](docs/CLOUD-GUIDE.md)
+[Qwen3-TTS](services/README.md) · [Cloud](docs/CLOUD-GUIDE.md)
+
+## Qwen3-TTS（本 fork 新增）
+
+本地零样本克隆，参考音频 **3 秒左右**就够——Qwen3-TTS 的 Base 模型本来就是按 3 秒设计的，更长不会更好。它和别的本地后端最大的不同是：**固定 seed 之后，同样的文本每次生成的音频完全一致**。想要一条「捏好就定下来、以后天天用」的声线，这是关键。
+
+仓库里带了一个能直接跑的参考实现： [`services/qwen_tts_server.py`](services/qwen_tts_server.py)，详细说明见 [`services/README.md`](services/README.md)。三步：
+
+1. 装依赖（**CUDA 版 torch 要从 PyTorch 自己的源装**，PyPI 上那个是 CPU 版）
+2. 把参考音放成 `services/example.wav`，把它的逐字稿填进 `QWEN_TTS_REF_TEXT`
+3. `python qwen_tts_server.py`，然后面板里选 **Qwen3-TTS**、地址填 `http://127.0.0.1:7890`
+
+脚本默认用 0.6B 档位：和 1.7B 的实际听感差别很小，但明显更快。
+
+> 这个后端只做「读」的那一半：插件负责发请求，模型和声线都在你自己的服务里。想换成别的声音模型，照着同样的协议写个壳就行——`GET /health`、`GET /voices`、`POST /tts`。
 
 ## 能做什么
 
