@@ -1,0 +1,38 @@
+{
+  "_comment": "朗读词典。改完重启 TTS 服务即生效；服务端与客户端共用（GET /lexicon）。规则见 TEXT-CLEAN.md §5。",
+
+  "aliases": {
+    "CUDA": "kuda",
+    "cuda": "kuda",
+    "XVEC": "ex vec",
+    "SPEC": "spec",
+    "jpeg": "jay peg",
+    "JPEG": "jay peg",
+    "jpg": "jay peg",
+    "md": "markdown",
+    "py": "python"
+  },
+
+  "ext_spell": {
+    "jpeg": "jay peg",
+    "json": "json",
+    "yaml": "yaml",
+    "toml": "toml",
+    "png": "p n g",
+    "html": "h t m l",
+    "webp": "web p"
+  },
+
+  "units": {
+    "kHz": "千赫兹",
+    "Hz": "赫兹",
+    "ms": "毫秒",
+    "dB": "分贝",
+    "px": "像素",
+    "GB": "G",
+    "MB": "M",
+    "KB": "K",
+    "TB": "T",
+    "s": "秒"
+  }
+}

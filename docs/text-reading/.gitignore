@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+
+# 验证产物
+*.wav
+*.mp3
+asr_result*.json
+*.log

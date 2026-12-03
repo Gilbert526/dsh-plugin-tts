@@ -173,6 +173,24 @@ The script defaults to the 0.6B tier: audibly near-identical to 1.7B, distinctly
   and a tiny trailing sentence merges backwards instead of sounding like a
   stutter.
 
+**Text cleanup**
+
+- **Code-aware rewriting before synthesis.** TTS models mangle mixed code/text —
+  read a path as a stream of underscores, a port as "fifty-two thousand...", or
+  spell `XVEC` as one blob. Every read is rewritten by *shape* first:
+
+  | Raw | Naive read | After cleanup |
+  |---|---|---|
+  | `qwen_tts_server.py:247` | underscore soup | 这个文件的第二百四十七行 |
+  | `端口 52163` | 五万二千一百六十三 | 端口五二一六三 |
+  | `XVEC=False` | one blob | ex vec 是假 |
+  | `pip install x` | word by word | 这条指令 |
+
+  The rules come from measurement (synthesize → transcribe back → compare to
+  what a human expects), not guesswork. Full decision tables:
+  [docs/text-reading/SPEC.md](docs/text-reading/SPEC.md); every experiment behind
+  them: [EVIDENCE.md](docs/text-reading/EVIDENCE.md).
+
 **Voices**
 
 - **One-click voice packs** from a registry URL — no manual file shuffling.
