@@ -192,6 +192,9 @@ _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 # 比较号夹在东西中间时不能当 md 残留删掉：`064>055>14` 会被念成一串数字。
 # 两边都得有实字，才不算行首引用符号。
 _GT_LT = re.compile(r"(?<=[\w\u4e00-\u9fa5])\s*([<>])\s*(?=[\w\u4e00-\u9fa5])")
+# 开括号紧跟省略号：纯停顿噪音，而且「（……x ~）」这个组合会让模型不吐结束符
+# （实测：三者同时出现才触发，去掉任何一个都正常）。
+_ELLIPSIS_IN_PAREN = re.compile(r"([（(])\s*(?:…+|\.{3,})\s*")
 # 0 开头的数字是编号，不是数值：`064` 要念「零六四」，不能念「六十四」。
 # 排除 `12/03`、`2026-03` 这类日期里的那一段（前面是分隔符就不算编号）。
 _LEADING_ZERO = re.compile(r"(?<![\d./\\:\-])(0\d+)(?![\d./\\:\-])")
@@ -238,6 +241,7 @@ def _apply_symbols(s):
     for pat, rep in _COMPARE:
         s = pat.sub(rep, s)
     s = _PERCENT.sub(r"百分之\1", s)
+    s = _ELLIPSIS_IN_PAREN.sub(r"\1", s)
     # 比较号必须赶在 _MD_NOISE 之前（它会把 `>` 当引用符号删掉）
     s = _GT_LT.sub(lambda m: "大于" if m.group(1) == ">" else "小于", s)
     s = _QUOTES.sub("", s)
