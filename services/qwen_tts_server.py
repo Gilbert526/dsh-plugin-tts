@@ -83,21 +83,46 @@ _CODE_FENCE = re.compile(r"```.*?```", re.S)
 _MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _MD_NOISE = re.compile(r"[*_`#>|]+")
 _URL = re.compile(r"https?://\S+")
-# 网络用语「w」（笑）：独立的 w（前后都不是字母数字）换成波浪号。
-# 不能要求前面是汉字——插件按长度分块后，w 可能落在块首。
-_W_TILDE = re.compile(r"(?<![A-Za-z0-9])w+(?![A-Za-z0-9])")
+# 网络用语「w」（笑）：句末的 w 换成波浪号（括号/引号/换行都算句末）。
+# 句中单独的 w 不动——那多半是在说这个字母本身。
+# 前提是干净的行：w 必须后面跟着收尾标点、行末或串尾。
+# ⚠️ 空白里排除换行，否则 `说的 w\n下一行` 这种行末 w 会漏掉。
+_W_TILDE = re.compile(
+    r"(?<![A-Za-z0-9])w+(?=[^\S\n]*(?:[，。！？!?…~～、；：）)\]」』”"
+    r'"】》\n]|$))',
+    re.M,
+)
+# 比较号要在「清 md 残留」之前处理：_MD_NOISE 会把 `>` 当引用符号删掉，
+# `064>055>14` 会被念成一串数字。
+_GT_LT = re.compile(r"(?<=[\w\u4e00-\u9fa5])\s*([<>])\s*(?=[\w\u4e00-\u9fa5])")
+# 开括号紧跟省略号：纯停顿噪音，而且「（……x ~）」三者同现时模型不吐结束符，
+# 会一路生成到上限（GPU 满载、服务像卡死）。实测去掉任一个都不触发。
+_ELLIPSIS_IN_PAREN = re.compile(r"([（(])\s*(?:…+|\.{3,})\s*")
 # 汉字之间的空格：替换掉代码段之后容易留下「在 这个地方」这种断口。
 _CJK_GAP = re.compile(r"(?<=[\u4e00-\u9fa5，。！？…；：、])\s+(?=[\u4e00-\u9fa5])")
 _END_PUNCT = "。！？!?…"
 
 
+def token_budget(text):
+    """按字数给 generation 一个上限。**不是为了截断正常朗读**，是防止模型遇到
+    英文/符号时不吐结束符、一路生成到默认的 2048（≈170 秒音频，表现为卡死）。"""
+    return max(64, int(len(text) * 2.7 * 1.6) + 32)
+
+
 def normalize(text):
-    """把 markdown 和换行整理成适合朗读的纯句子。"""
-    s = _W_TILDE.sub("~", text)
+    """把 markdown 和换行整理成适合朗读的纯句子。
+
+    完整规则见 docs/text-reading/SPEC.md；这里只保留与「念坏」直接相关的几条。
+    """
+    s = _W_TILDE.sub("~", str(text))
     s = _CODE_FENCE.sub("。", s)
     s = _MD_LINK.sub(r"\1", s)
     s = _URL.sub("", s)
+    # 符号必须赶在 _MD_NOISE 之前（否则 `>` 被当引用符号吃掉）
+    s = _GT_LT.sub(lambda m: "大于" if m.group(1) == ">" else "小于", s)
+    s = _ELLIPSIS_IN_PAREN.sub(r"\1", s)
     s = _MD_NOISE.sub("", s)
+    s = _CJK_GAP.sub("", s)
     out = []
     for line in s.splitlines():
         line = line.strip()
@@ -113,7 +138,12 @@ def synth(text):
     with _lock:
         torch.manual_seed(SEED)
         wavs, sr = _model.generate_voice_clone(
-            text=text, language="Chinese", voice_clone_prompt=_prompt
+            text=text,
+            # "Auto" 而不是 "Chinese"：混了英文的文本用 Chinese 会被念歪、念两遍，
+            # 甚至不收敛。这是实测踩过的坑。
+            language="Auto",
+            voice_clone_prompt=_prompt,
+            max_new_tokens=token_budget(text),
         )
     buf = io.BytesIO()
     sf.write(buf, wavs[0], sr, format="WAV")
