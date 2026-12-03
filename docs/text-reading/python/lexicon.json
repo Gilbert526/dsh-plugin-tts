@@ -1,5 +1,5 @@
 {
-  "_comment": "朗读词典。改完重启 TTS 服务即生效；服务端与客户端共用（GET /lexicon）。规则见 TEXT-CLEAN.md §5。",
+  "_comment": "朗读词典。服务端会热加载，改完下一次合成即生效；客户端那份在 lib/client.js 的 EXT_SPELL / WORD_ALIASES，改完要刷新页面。规则见 READING-SPEC.md。",
 
   "aliases": {
     "CUDA": "kuda",
@@ -10,7 +10,14 @@
     "JPEG": "jay peg",
     "jpg": "jay peg",
     "md": "markdown",
-    "py": "python"
+    "py": "python",
+    "wav": "wave",
+    "mpeg": "M peg",
+    "ffmpeg": "F、F M peg",
+    "mp3": "M P 三",
+    "mp4": "M P 四",
+    "mov": "move",
+    "flac": "flack"
   },
 
   "ext_spell": {
@@ -20,7 +27,13 @@
     "toml": "toml",
     "png": "p n g",
     "html": "h t m l",
-    "webp": "web p"
+    "webp": "web p",
+    "wav": "wave",
+    "mpeg": "M peg",
+    "mp3": "M P 三",
+    "mp4": "M P 四",
+    "mov": "move",
+    "flac": "flack"
   },
 
   "units": {

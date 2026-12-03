@@ -11,6 +11,7 @@
 import json
 import os
 import re
+import threading
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 LEXICON_PATH = os.path.join(_HERE, "lexicon.json")
@@ -23,20 +24,25 @@ _DEFAULT_LEXICON = {
 }
 
 
+def _read_lexicon(path):
+    """严格读：文件不存在 / JSON 坏了就抛错。热加载靠这个信号决定「先别刷新」。"""
+    lex = {k: dict(v) for k, v in _DEFAULT_LEXICON.items()}
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    for key in ("aliases", "ext_spell", "units"):
+        if isinstance(data.get(key), dict):
+            lex[key].update(
+                {str(k): str(v) for k, v in data[key].items() if str(k)}
+            )
+    return lex
+
+
 def load_lexicon(path=LEXICON_PATH):
     """读 lexicon.json；读不到就用内置兜底。never raises。"""
-    lex = {k: dict(v) for k, v in _DEFAULT_LEXICON.items()}
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        for key in ("aliases", "ext_spell", "units"):
-            if isinstance(data.get(key), dict):
-                lex[key].update(
-                    {str(k): str(v) for k, v in data[key].items() if str(k)}
-                )
+        return _read_lexicon(path)
     except Exception:  # noqa: BLE001
-        pass
-    return lex
+        return {k: dict(v) for k, v in _DEFAULT_LEXICON.items()}
 
 
 LEXICON = load_lexicon()
@@ -84,6 +90,36 @@ def _build_unit_rules(units):
 
 _ALIAS_RULES = _build_alias_rules(LEXICON["aliases"])
 _UNIT_RE, _UNIT_MAP = _build_unit_rules(LEXICON["units"])
+
+# ---------------------------------------------------------------- 热加载
+# 词典是我们会一直调的东西，每次改都重启服务（要重载模型）太慢。
+# 每个合成请求 getmtime 一次，文件变了就重建规则；文件正写到一半读坏了
+# 就保留旧规则（_read_lexicon 会抛错），下次请求再试。
+_LEXICON_MTIME = None
+_LEXICON_LOCK = threading.Lock()
+
+
+def _refresh_lexicon():
+    global LEXICON, _ALIAS_RULES, _UNIT_RE, _UNIT_MAP, _LEXICON_MTIME
+    try:
+        mtime = os.path.getmtime(LEXICON_PATH)
+    except OSError:
+        return
+    if mtime == _LEXICON_MTIME:
+        return
+    with _LEXICON_LOCK:
+        if mtime == _LEXICON_MTIME:
+            return
+        try:
+            lex = _read_lexicon(LEXICON_PATH)
+            alias_rules = _build_alias_rules(lex["aliases"])
+            unit_re, unit_map = _build_unit_rules(lex["units"])
+        except Exception:  # noqa: BLE001
+            return
+        LEXICON = lex
+        _ALIAS_RULES = alias_rules
+        _UNIT_RE, _UNIT_MAP = unit_re, unit_map
+        _LEXICON_MTIME = mtime
 
 # ---------------------------------------------------------------- 结构残留
 
@@ -289,6 +325,7 @@ def _apply_index_numbers(s):
 
 def normalize(text):
     """纯文本 → 适合朗读的句子。"""
+    _refresh_lexicon()
     s = str(text or "")
     s = _W_TILDE.sub("~", s)
     s = _CODE_FENCE.sub("。", s)
