@@ -31,6 +31,7 @@ import base64
 import io
 import json
 import os
+import re
 import sys
 import threading
 import wave
@@ -78,6 +79,36 @@ def load():
     print("ready", flush=True)
 
 
+_CODE_FENCE = re.compile(r"```.*?```", re.S)
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_NOISE = re.compile(r"[*_`#>|]+")
+_URL = re.compile(r"https?://\S+")
+# 网络用语「w」（笑）：独立的 w（前后都不是字母数字）换成波浪号。
+# 不能要求前面是汉字——插件按长度分块后，w 可能落在块首。
+_W_TILDE = re.compile(r"(?<![A-Za-z0-9])w+(?![A-Za-z0-9])")
+# 汉字之间的空格：替换掉代码段之后容易留下「在 这个地方」这种断口。
+_CJK_GAP = re.compile(r"(?<=[\u4e00-\u9fa5，。！？…；：、])\s+(?=[\u4e00-\u9fa5])")
+_END_PUNCT = "。！？!?…"
+
+
+def normalize(text):
+    """把 markdown 和换行整理成适合朗读的纯句子。"""
+    s = _W_TILDE.sub("~", text)
+    s = _CODE_FENCE.sub("。", s)
+    s = _MD_LINK.sub(r"\1", s)
+    s = _URL.sub("", s)
+    s = _MD_NOISE.sub("", s)
+    out = []
+    for line in s.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line[-1] not in _END_PUNCT:
+            line += "。"
+        out.append(line)
+    return "".join(out)
+
+
 def synth(text):
     with _lock:
         torch.manual_seed(SEED)
@@ -119,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._json({"error": "bad json"}, 400)
             return
-        text = str(data.get("text") or "").strip()
+        text = normalize(str(data.get("text") or ""))
         if not text:
             self._json({"error": "empty text"}, 400)
             return
