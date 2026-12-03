@@ -187,6 +187,12 @@ _BETWEEN_DIGITS = [
 ]
 
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+# 比较号夹在东西中间时不能当 md 残留删掉：`064>055>14` 会被念成一串数字。
+# 两边都得有实字，才不算行首引用符号。
+_GT_LT = re.compile(r"(?<=[\w\u4e00-\u9fa5])\s*([<>])\s*(?=[\w\u4e00-\u9fa5])")
+# 0 开头的数字是编号，不是数值：`064` 要念「零六四」，不能念「六十四」。
+# 排除 `12/03`、`2026-03` 这类日期里的那一段（前面是分隔符就不算编号）。
+_LEADING_ZERO = re.compile(r"(?<![\d./\\:\-])(0\d+)(?![\d./\\:\-])")
 # 中文引号「」『』：模型会在这里停很久（实测一整段空档）。朗读时引号没有价值，
 # 去掉留内容即可。
 _QUOTES = re.compile(r"[「」『』]")
@@ -230,6 +236,8 @@ def _apply_symbols(s):
     for pat, rep in _COMPARE:
         s = pat.sub(rep, s)
     s = _PERCENT.sub(r"百分之\1", s)
+    # 比较号必须赶在 _MD_NOISE 之前（它会把 `>` 当引用符号删掉）
+    s = _GT_LT.sub(lambda m: "大于" if m.group(1) == ">" else "小于", s)
     s = _QUOTES.sub("", s)
     s = _SECTION.sub(lambda m: m.group(1) + " 节", s)
     s = s.replace("§", "节")
@@ -262,6 +270,9 @@ def _apply_index_numbers(s):
         return f"{word}{conn}{_cn_digits(num)}"
 
     s = _INDEX_NUM.sub(repl, s)
+
+    # 0 开头的数字：编号，逐位念
+    s = _LEADING_ZERO.sub(lambda m: _cn_digits(m.group(1)), s)
 
     # 行号/页码：转中文数字（「第二百四十七行」）
     s = _ORDINAL_LINE.sub(lambda m: f"第{_cn_int(m.group(1))}{m.group(2)}", s)
