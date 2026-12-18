@@ -19,7 +19,8 @@
   "type": "module",
   "icon": "icon.svg",
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.2"
   },
   "main": "lib/index.mjs",
   "exports": {

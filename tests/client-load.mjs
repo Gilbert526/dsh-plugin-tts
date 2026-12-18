@@ -277,7 +277,9 @@ if (!failed) {
       const pillRule = (clientSrc.match(/\.dsh-tts-auto-pill\{[^}]*\}/) || [''])[0];
       const seatOk = pillRule.includes('height:28px') && pillRule.includes('border-radius:var(--dsw-radius-sm)') &&
         pillRule.includes('background:transparent') && pillRule.includes('font-size:13px') &&
-        !clientSrc.includes('dsh-tts-auto-dot') && /"aria-pressed": on \? "true" : "false"/.test(clientSrc);
+        // Fork keeps the service-state indicator dot (Qwen3-TTS / CosyVoice start
+    // and stop with the auto-read toggle), so it is expected here.
+    clientSrc.includes('className: "dsh-tts-auto-dot"') && /"aria-pressed": on \? "true" : "false"/.test(clientSrc);
       check('auto-read rendered as a 28px composer seat with explicit pressed state',
         hasClass(node, 'dsh-tts-auto-pill') && hasClass(node, 'dsh-tts-auto-label') && seatOk,
         seatOk ? undefined : pillRule.slice(0, 80));
