@@ -50,7 +50,13 @@ check('all t("key") usages have zh+en definitions', missingDef.length === 0, mis
 
 // no CJK literal remains outside the dictionary (UI fully localized)
 const i18nEnd = client.lastIndexOf('// ------------------------------------------------------------ /i18n');
-const render = client.slice(i18nEnd + 1);
+// Text-cleanup rules (docs/text-reading) intentionally contain Chinese
+// character literals — digit words, symbol readings — they are not UI copy.
+// Exclude that block before scanning for untranslated UI strings.
+const cleanStart = client.indexOf('// ---------- 朗读文本清洗 ----------');
+const cleanEnd = client.indexOf('// ---------- paragraph splitting');
+const cleanBlock = cleanStart >= 0 && cleanEnd > cleanStart ? client.slice(cleanStart, cleanEnd) : '';
+const render = client.slice(i18nEnd + 1).replace(cleanBlock, '');
 const cjkRe = /"[^"\n]*[\u4e00-\u9fff][^"\n]*"/g;
 const cjk = [];
 let c;

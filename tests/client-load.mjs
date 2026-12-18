@@ -48,32 +48,60 @@ const slots = {
   inject(slot, fn) { injectedComponents.push({ slot, fn }); },
   register(spec, component) { return component; }, // real host returns the registered component
 };
-// The style effect is the only one that runs: it is pure DOM construction and
-// the one place the whole stylesheet can be silently lost. Running the other
-// three would register real listeners against a half-mocked window for no gain.
+// The style effect is the only one that runs at load: it is pure DOM
+// construction and the one place the whole stylesheet can be silently lost.
+// The others are recorded so a behavioural test can drive exactly one of them
+// on demand (selection chip placement) against a deliberately small mock.
 const injectedStyles = [];
+const effects = [];
 const ctx = {
   get(name) { if (name === 'slots') return slots; return undefined; },
   effect(fn, label) {
+    effects.push({ fn, label: String(label) });
     if (typeof label === 'string' && label.endsWith(': styles')) fn();
   },
 };
 try { Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true }); }
 catch (e) { /* already settable */ }
+const pendingListeners = new Map();
+const appendedNodes = [];
+const addListener = (type, fn) => {
+  const list = pendingListeners.get(type) || [];
+  list.push(fn);
+  pendingListeners.set(type, list);
+};
 globalThis.window = {
-  addEventListener() {}, removeEventListener() {},
+  addEventListener: addListener, removeEventListener() {},
+  innerWidth: 1200, innerHeight: 800,
   AudioContext: function(){}, webkitAudioContext: function(){},
   confirm: () => true,
 };
+let mockBars = [];
 globalThis.document = {
+  documentElement: { clientWidth: 1200, clientHeight: 800 },
   createElement: tag => {
-    const el = { tagName: String(tag).toUpperCase(), dataset: {}, style: {}, setAttribute(){}, appendChild(){}, removeChild(){}, pause(){}, removeAttribute(){}, play: () => Promise.resolve(), addEventListener(){}, removeEventListener(){} };
+    const el = {
+      tagName: String(tag).toUpperCase(), dataset: {}, style: {}, className: '', textContent: '',
+      setAttribute(){}, appendChild(){}, removeChild(){}, pause(){}, removeAttribute(){},
+      play: () => Promise.resolve(), addEventListener(){}, removeEventListener(){},
+      contains() { return false; },
+      getBoundingClientRect() {
+        return this.__box || {
+          left: 0, top: 0, width: this.tagName === 'DIV' ? 94 : 0,
+          height: this.tagName === 'DIV' ? 32 : 0,
+          right: this.tagName === 'DIV' ? 94 : 0,
+          bottom: this.tagName === 'DIV' ? 32 : 0,
+        };
+      },
+    };
     // insertCss builds a <style> then assigns textContent; capture the element
     // so the test can read back the sheet that would reach the document.
     if (el.tagName === 'STYLE') injectedStyles.push(el);
     return el;
   },
-  body: { appendChild() {}, removeChild() {} },
+  addEventListener: addListener, removeEventListener() {},
+  querySelectorAll() { return mockBars; },
+  body: { appendChild(node) { appendedNodes.push(node); }, removeChild() {} },
   head: { appendChild() {}, removeChild() {} },
 };
 globalThis.Audio = function(){ this.play = () => Promise.resolve(); this.pause=()=>{}; this.setAttribute=()=>{}; this.removeAttribute=()=>{}; };
@@ -120,7 +148,7 @@ try {
   const openBraces = (sheet.match(/\{/g) || []).length;
   const closeBraces = (sheet.match(/\}/g) || []).length;
   check('stylesheet has no truncated rule', openBraces === closeBraces && sheet.trimEnd().endsWith('}'), `{=${openBraces} }=${closeBraces}`);
-  check('stylesheet reaches its last rule', sheet.includes('.dsh-tts-reading-bar:hover{transform:translateX(0) scale(1.03)}'), sheet.slice(-60));
+  check('stylesheet reaches its last rule', sheet.includes('.dsh-tts-nav-dd{flex-basis:132px;width:132px;min-width:104px}}') && sheet.includes('.dsh-tts-player-primary{'), sheet.slice(-60));
   check('stylesheet carries the picker and toast-layer rules', sheet.includes('.dsh-tts-dd-trigger{') && sheet.includes('overlayLayer'), undefined);
 
   // ---- i18n preference persistence (round-trip) ----
@@ -246,11 +274,33 @@ if (!failed) {
         if (Array.isArray(ch)) { for (const c of ch) { if (hasClass(c, cls)) return true; } }
         return false;
       };
-      check('auto-read rendered as labeled pill', hasClass(node, 'dsh-tts-auto-pill') && hasClass(node, 'dsh-tts-auto-label'), undefined);
+      const pillRule = (clientSrc.match(/\.dsh-tts-auto-pill\{[^}]*\}/) || [''])[0];
+      const seatOk = pillRule.includes('height:28px') && pillRule.includes('border-radius:var(--dsw-radius-sm)') &&
+        pillRule.includes('background:transparent') && pillRule.includes('font-size:13px') &&
+        !clientSrc.includes('dsh-tts-auto-dot') && /"aria-pressed": on \? "true" : "false"/.test(clientSrc);
+      check('auto-read rendered as a 28px composer seat with explicit pressed state',
+        hasClass(node, 'dsh-tts-auto-pill') && hasClass(node, 'dsh-tts-auto-label') && seatOk,
+        seatOk ? undefined : pillRule.slice(0, 80));
     } catch (e) {
-      check('auto-read rendered as labeled pill', false, String(e && e.stack || e).slice(0, 200));
+      check('auto-read rendered as a 28px composer seat with explicit pressed state', false, String(e && e.stack || e).slice(0, 200));
     }
   }
+}
+
+// Message action row: the read button is a stop toggle and the row never grows
+// extra controls (pause/speed/progress moved to the floating player). Download
+// failures use toasts instead of injecting an inline error into the host row.
+{
+  const start = clientSrc.indexOf('function ReadAloudButton(props)');
+  const end = clientSrc.indexOf('slots.inject("conversation.chat.assistant-actions"', start);
+  const body = start >= 0 && end > start ? clientSrc.slice(start, end) : '';
+  const stableOk = !!body && !/const controls = isPlaying/.test(body) &&
+    !/dsh-tts-mini-pause|dsh-tts-mini-speed|dsh-tts-chunk-pill|dsh-tts-dl-err/.test(body) &&
+    (body.match(/className: "dsh-tts-action/g) || []).length === 2;
+  const toggleOk = /if \(isPlaying\) \{\s*\/\/[^\n]*\n\s*stopSpeaking\(\);\s*return;/.test(body) || /if \(isPlaying\) \{\s*stopSpeaking\(\);\s*return;/.test(body);
+  const toastOk = /const onDlError = msg => showToast\(/.test(body) && !/dlErr/.test(body);
+  check('read-aloud action toggles stop without shifting the host action row', stableOk && toggleOk && toastOk,
+    `stable=${stableOk} toggle=${toggleOk} toast=${toastOk}`);
 }
 
 // Toast: showToast() must render a visible toast node in shell.overlay with the
@@ -295,11 +345,137 @@ if (!failed) {
       const rendered2 = overlayComps.map(({ fn }) => fn()({}));
       react.useState = orig2.useState; react.useEffect = orig2.useEffect; react.useRef = orig2.useRef; react.useMemo = orig2.useMemo;
       check('toast dismissed removes toast node', rendered2.filter(n => hasClass(n, 'dsh-tts-toast')).length === 0);
+      // #13: only the stale *synthesis* toast is cleared by a later success.
+      toastApi.showTagged('old failure', 'error', null, 'speak-error');
+      const tagged = toastApi.current();
+      toastApi.dismissTagged('other-tag');
+      check('unrelated tag keeps the synthesis failure toast', toastApi.current() === tagged && !!tagged, '');
+      toastApi.dismissTagged('speak-error');
+      check('a later successful read clears the stale synthesis toast', toastApi.current() === null, '');
+      toastApi.show('plain notice', 'warn');
+      const notice = toastApi.current();
+      toastApi.dismissTagged('speak-error');
+      check('untagged notices are never cleared as stale synthesis errors', toastApi.current() === notice && !!notice, '');
+      toastApi.dismiss();
     } catch (e) {
       check('toast renders + dismisses', false, String(e && e.stack || e).slice(0, 200));
     }
   } else {
     check('toast hook exposed (__dshTtsToast)', false, 'hook missing');
+  }
+}
+
+// #12+ engine-agnostic per-session voice profiles: legacy migration, engine
+// switching, explicit-fallback bypass, and global fallback when unbound.
+{
+  const api = globalThis.window.__dshTtsProfiles;
+  if (api && typeof api.set === 'function') {
+    // v0.12.0 shape ({ rvc }) must migrate to { provider: 'rvc', config }.
+    api.set([{ id: 'old', name: 'legacy', sessionId: 's-legacy', rvc: { f0UpKey: -7 } }]);
+    const legacy = api.active('s-legacy');
+    check('legacy rvc-only profile migrates to provider+config',
+      !!legacy && legacy.provider === 'rvc', JSON.stringify(legacy));
+
+    // A profile may bind any engine, not just RVC.
+    api.set([
+      { id: 'g', name: 'gsv', sessionId: 's-g', provider: 'gpt-sovits', config: { refAudio: '/r.wav', speed: 1.2 } },
+      { id: 'e', name: 'edge', sessionId: 's-e', provider: 'edge-tts', config: { voice: 'zh-CN-YunxiNeural' } },
+    ]);
+    const gp = api.active('s-g');
+    const ep = api.active('s-e');
+    const absent = api.active('s-none');
+    check('profiles bind any engine and fall back to global when unbound',
+      !!gp && gp.provider === 'gpt-sovits' &&
+      !!ep && ep.provider === 'edge-tts' && absent === null,
+      `g=${gp && gp.provider} e=${ep && ep.provider} absent=${absent}`);
+
+    const listed = JSON.stringify(api.list());
+    check('engine-agnostic profile list still hides session ids',
+      listed.includes('s-g') === false && listed.includes('s-e') === false, listed);
+
+    // Read-time merge: session profile overlays the effective engine config,
+    // while an explicit provider override (RVC->Edge fallback) bypasses it.
+    const profileMergeOk =
+      clientSrc.includes('effectiveEngineConfig(useProvider, sid)') &&
+      /function effectiveEngineConfig\(provider, sessionId\)/.test(clientSrc) &&
+      /if \(!p \|\| p\.provider !== provider \|\| !p\.config\) return base/.test(clientSrc);
+    const explicitBypassOk =
+      /const useProvider = explicit/.test(clientSrc) &&
+      /payload\.custom = Object\.assign\(\{\}, eff\)/.test(clientSrc);
+    const engineBranchesOk =
+      /payload\.custom = Object\.assign\(\{\}, eff, \{[\s\S]*?voice: eff\.voice \|\| voice/.test(clientSrc) &&
+      clientSrc.includes('payload.voice = eff.voice || voice');
+    check('engine-agnostic runtime override merges profile and bypasses on explicit fallback',
+      profileMergeOk && explicitBypassOk && engineBranchesOk,
+      `merge=${profileMergeOk} bypass=${explicitBypassOk} branches=${engineBranchesOk}`);
+
+    // The profile manager lives outside the RVC section so every engine can see it.
+    const panelOk = clientSrc.includes('profileSection,') &&
+      clientSrc.includes('id: "dsh-tts-sec-profiles"') &&
+      clientSrc.includes('t("rvc.profiles.sync")');
+    check('voice-profile panel is engine-agnostic with a global-sync action', panelOk, '');
+
+    // "Apply" must write the snapshot back into real global state. Edge and
+    // Cloud hold the voice as a scalar (shared.voice / shared.cloud.voice), so
+    // a generic object copy would silently do nothing for those two engines.
+    const applyOk =
+      /function applyProfileConfig\(provider, config\)/.test(clientSrc) &&
+      /provider === "edge-tts"[\s\S]*?shared\.voice = config\.voice/.test(clientSrc) &&
+      /const src = profileSource\(provider\);[\s\S]*?for \(const k in defs\) if \(k in config\) src\[k\] = config\[k\]/.test(clientSrc) &&
+      clientSrc.includes('applyProfileConfig(target, p.config)') &&
+      clientSrc.includes('t("rvc.profiles.apply")');
+    check('apply profile writes Edge/Cloud scalar voices back to global settings', applyOk, '');
+
+    // Download gate/file extension and the one-click Edge fallback must use the
+    // session's effective engine, not the global provider picker.
+    const effDecls = (clientSrc.match(/const effProvider = prof && PROFILE_PROVIDERS\.indexOf\(prof\.provider\)/g) || []).length;
+    const downloadToastOk =
+      /async function downloadText\(rawText, onError, sessionId\)/.test(clientSrc) &&
+      effDecls >= 2 &&
+      clientSrc.includes('downloadText(target, onDlError, sessionId)') &&
+      /rpcSpeak\(plain, shared\.voice, null, \{ sessionId: sid \}\)/.test(clientSrc) &&
+      /a\.download = effProvider/.test(clientSrc) &&
+      /\["rvc", "index-tts2", "cosyvoice", "breeze-tts2", "google-cloud-tts", "gpt-sovits"\]\.indexOf\(effProvider\)/.test(clientSrc);
+    check('download gate and Edge fallback toast use the effective session provider', downloadToastOk, `effDecls=${effDecls}`);
+
+    api.save();
+    let storedProfiles = null;
+    try { storedProfiles = JSON.parse(localStorage.getItem('dsh-tts-settings') || 'null'); } catch (e) {}
+    const saved = storedProfiles && storedProfiles.voiceProfiles;
+    check('engine + config snapshot persist to settings storage',
+      Array.isArray(saved) && saved.length === 2 &&
+      saved[0].provider === 'gpt-sovits' && !!saved[0].config &&
+      saved[1].provider === 'edge-tts' && saved[1].config.voice === 'zh-CN-YunxiNeural',
+      JSON.stringify(saved));
+    api.set([]);
+  }
+}
+
+// #12: per-session RVC voice profiles resolve by opaque session id and fall
+// back to the default when a session has no bound profile.
+{
+  const api = globalThis.window.__dshTtsProfiles;
+  if (!api || typeof api.set !== 'function') {
+    check('per-session voice profile hook exposed', false, 'hook missing');
+  } else {
+    api.set([
+      { id: 'p1', name: 'A', sessionId: 's1', rvc: { f0UpKey: -4 } },
+      { id: 'p2', name: 'B', sessionId: 's2', rvc: { f0UpKey: -2 } },
+    ]);
+    const a = api.active('s1');
+    const b = api.active('s2');
+    const none = api.active('s3');
+    check('profiles resolve by session id with default fallback',
+      !!a && a.id === 'p1' && !!b && b.id === 'p2' && none === null,
+      `a=${a && a.id} b=${b && b.id} fallback=${none}`);
+    check('profile rows never expose the raw session id',
+      JSON.stringify(api.list()).includes('s1') === false, JSON.stringify(api.list()));
+    api.save();
+    let stored = null;
+    try { stored = JSON.parse(localStorage.getItem('dsh-tts-settings') || 'null'); } catch (e) {}
+    check('voice profiles persist to settings storage',
+      !!stored && Array.isArray(stored.voiceProfiles) && stored.voiceProfiles.length === 2, '');
+    api.set([]);
   }
 }
 
@@ -366,7 +542,7 @@ if (!failed) {
       check('switch copies the shell spec (border-box + corner-shape)', swRule.includes('box-sizing:border-box') && swRule.includes('corner-shape:round') && swRule.includes('width:36px') && swRule.includes('height:20px'), swRule.slice(0, 64));
       // Form controls take their corner from the shell's radius scale (4/8/12/16/20/28),
       // never from a hand-picked px value — the earlier 8px set read as a different product.
-      const ctlClasses = ['ctl', 'dd-trigger', 'dd-item', 'dd-menu', 'rvc-input', 'preview-input', 'browse'];
+      const ctlClasses = ['ctl', 'dd-trigger', 'dd-item', 'dd-menu', 'rvc-input', 'preview-input', 'btn'];
       const ctlRules = ctlClasses.map(c => (clientSrc.match(new RegExp('\\.dsh-tts-' + c + '\\{[^}]*\\}')) || [''])[0]).filter(Boolean);
       check('controls take their radius from --dsw-radius-* tokens', ctlRules.length === ctlClasses.length && ctlRules.every(r => /border-radius:var\(--dsw-radius-/.test(r)), `rules=${ctlRules.length}`);
       // A picker on a settings row is PermissionRow's .selector, NOT the
@@ -417,9 +593,36 @@ if (!failed) {
       // field box. The previous rule targeted .dsh-tts-rvc-row, where no button
       // ever sits — it was dead CSS and the buttons stayed 28px beside a 32px
       // input. Pin the selector that actually matches.
-      const pathBtn = (clientSrc.match(/\.dsh-tts-path \.dsh-tts-browse\{[^}]*\}/) || [''])[0];
+      const pathBtn = (clientSrc.match(/\.dsh-tts-path \.dsh-tts-btn\{[^}]*\}/) || [''])[0];
       check('path-row buttons take the field height', pathBtn.includes('height:32px') && pathBtn.includes('border-radius:var(--dsw-radius-md)'), pathBtn.slice(0, 56));
-      check('no dead browse rule under a label row', !/\.dsh-tts-rvc-row \.dsh-tts-browse\{/.test(clientSrc), undefined);
+      check('no dead button rule under a label row', !/\.dsh-tts-rvc-row \.dsh-tts-btn\{/.test(clientSrc), undefined);
+      // Plugin-owned action buttons share one primitive: 4 tones + 3 sizes.
+      const btnBase = (clientSrc.match(/"\.dsh-tts-btn\{[^}]*\}/) || [''])[0];
+      const btnOk = clientSrc.includes('const TtsButton = props =>')
+        && btnBase.includes('height:28px') && btnBase.includes('border-radius:var(--dsw-radius-sm)')
+        && btnBase.includes('font-size:12px') && btnBase.includes('white-space:nowrap')
+        && ['.dsh-tts-btn-primary{', '.dsh-tts-btn-secondary{', '.dsh-tts-btn-ghost{', '.dsh-tts-btn-danger{', '.dsh-tts-btn-xs{', '.dsh-tts-btn-field{', '.dsh-tts-btn-danger.dsh-tts-btn-armed{']
+          .every(r => clientSrc.includes(r))
+        && !/dsh-tts-(browse|disc-btn|compact-btn|pack-btn|pack-uninstall|errbox-btn|preview-btn)\b/.test(clientSrc)
+        && /react\.createElement\(\s*TtsButton,\s*\{[\s\S]{0,200}?variant: "ghost",\s*size: "xs"/.test(clientSrc)
+        && /react\.createElement\(\s*TtsButton,\s*\{[\s\S]{0,200}?variant: "primary"/.test(clientSrc);
+      check('plugin-owned buttons share TtsButton tones/sizes and legacy button classes are gone', btnOk,
+        `base=${btnBase.slice(0, 48)}`);
+      // Plugin-owned cards/callouts reuse shell tokens instead of hand-picked
+      // borders/radii: top cards = settings card, light readouts = callouts.
+      const cardRule = (clientSrc.match(/"\.dsh-tts-card\{[^}]*\}/) || [''])[0];
+      const calloutRule = (clientSrc.match(/"\.dsh-tts-callout\{[^}]*\}/) || [''])[0];
+      const cardOk = cardRule.includes('var(--dsw-alias-settings-card-fill)') &&
+        cardRule.includes('var(--dsw-alias-settings-card-stroke)') && cardRule.includes('var(--dsw-radius-xl)') &&
+        calloutRule.includes('var(--dsw-alias-bg-module-platform)') && calloutRule.includes('var(--dsw-radius-lg)') &&
+        clientSrc.includes('"dsh-tts-card dsh-tts-profile-panel"') &&
+        clientSrc.includes('"dsh-tts-callout dsh-tts-prep-test"') &&
+        clientSrc.includes('"dsh-tts-callout dsh-tts-disc-card"') &&
+        !/\.dsh-tts-profile-panel\{[^}]*border/.test(clientSrc) &&
+        !/\.dsh-tts-profile-panel\{[^}]*border-radius:10px/.test(clientSrc) &&
+        !clientSrc.includes('dsh-tts-profile-title');
+      check('plugin-owned cards/callouts share surface tokens; profile panel is no longer hand-styled', cardOk,
+        `card=${cardRule.slice(0, 40)} callout=${calloutRule.slice(0, 40)}`);
       // A field note starts at the control column: label 110px + row gap 10px.
       // The old 110px left every hint 10px behind the input above it.
       const noteRule = (clientSrc.match(/\.dsh-tts-note\{[^}]*\}/) || [''])[0];
@@ -461,17 +664,22 @@ if (!failed) {
     const barVisibleAuto = /\.dsh-tts-reading-overlay\[data-visible\][^{]*\.dsh-tts-reading-bar\{[^}]*pointer-events:auto/.test(src);
     check('hidden bar does not intercept clicks', barDefaultNone && barVisibleAuto,
       `defaultNone=${barDefaultNone} visibleAuto=${barVisibleAuto}`);
-    // 4) onBarClick never throws on missing event + reads live shared.speaking
-    const clickOk = /const onBarClick[\s\S]{0,600}?typeof e\.stopPropagation[\s\S]{0,200}?shared\.speaking\) togglePause\(\)/.test(src);
-    check('onBarClick hardened (no-throw + live speaking)', clickOk);
+    // 4) mini player uses direct controls (pause/speed/outline/stop) instead
+    //    of making the whole status bar a click target.
+    const clickOk = /role: "toolbar"/.test(src) &&
+      /dsh-tts-player-primary/.test(src) && /dsh-tts-player-speed/.test(src) && /dsh-tts-player-stop/.test(src) &&
+      /playerClick\(stopSpeaking\)/.test(src) && /playerClick\(cycleSpeed\)/.test(src) &&
+      /playerClick\(\(\) => \{ if \(shared\.speaking\) togglePause\(\); \}\)/.test(src) &&
+      !/onClick: onBarClick/.test(src);
+    check('mini player exposes direct pause/speed/outline/stop controls', clickOk);
     // 5) scroll-follow v2: block-index stepwise signal, visibility-driven
     // minimal scrolling (no polling loop), latch-off with manual resume.
     const stepOk = /const ttsBlockIdx = \(\) =>/.test(src) && /ttsBlockHead/.test(src) &&
       !/ttsLiveRatio/.test(src) && !/chunkStartedAt \|\| Date\.now\(\)\)\) \/ 1000/.test(src);
     const noPoll = !/setInterval\(keepVisible/.test(src) && !/setInterval\(ttsFollowTick/.test(src);
     const latchOk = /ttsFollow\.latched = false/.test(src) && /follow\.resume/.test(src) &&
-      !/ttsUserScrollAt\.t < 5000/.test(src);
-    check('scroll-follow v2 stepwise signal, no poll, latch-off resume', stepOk && noPoll && latchOk,
+      !/ttsUserScrollAt\.t < 5000/.test(src) && !/autoTimer/.test(src) && !/setTimeout\([\s\S]{0,120}ttsFollow\.latched = true/.test(src);
+    check('scroll-follow v2 stepwise signal, no poll, manual-only resume', stepOk && noPoll && latchOk,
       `step=${stepOk} noPoll=${noPoll} latch=${latchOk}`);
     // 5b) self-scroll fence via timestamp + scrollend (covers smooth-scroll
     // duration); takeover sources are wheel/touchmove/pointer-drag only, so
@@ -504,13 +712,14 @@ if (!failed) {
     const pausedOk = /shared\.paused \? t\("overlay\.paused"\) : t\("overlay\.reading"\)(?!\) \+)/.test(src);
     check('bar compact: paused/reading text only, no counter', noCounter && pausedOk,
       `noCounter=${noCounter} pausedOk=${pausedOk}`);
-    // 7) v2 block highlight restored as the visual anchor for follow: soft
-    // background, never the old box-shadow style.
-    const hlCss = /\.dsh-tts-sentence-active\{[^}]*background/.test(src);
-    const noShadowCss = !/\.dsh-tts-sentence-active\{[^}]*box-shadow/.test(src);
+    // 7) The sounding sentence is highlighted on the text range
+    // (::highlight); the block itself stays unpainted so headings no longer
+    // render as giant grey bars.
+    const noBlockFill = /\.dsh-tts-sentence-active\{background:transparent/.test(src);
+    const rangeCss = /::highlight\(dsh-tts-speak-hl\)/.test(src);
     const addActive = /classList\.add\("dsh-tts-sentence-active"\)/.test(src);
-    check('block highlight restored (soft bg, no shadow)', hlCss && noShadowCss && addActive,
-      `css=${hlCss} noShadow=${noShadowCss} add=${addActive}`);
+    check('sentence highlight painted on the range, no block fill', noBlockFill && rangeCss && addActive,
+      `fill=${noBlockFill} range=${rangeCss} add=${addActive}`);
     // 8) playback mutual exclusion: playSeq generation guards all audio
     // callbacks; stop hard-aborts decode via load(); chunk queue is indexed
     // (no push-on-resolve reorder).
@@ -663,8 +872,10 @@ if (!failed) {
 // "read raw Markdown symbols" switch is on, in BOTH the speak payload and
 // the settings switch (disabled + takeover hint).
 {
+  // The effective engine config (`eff`) starts as a copy of shared.index and
+  // is overlaid by the session profile, then yields to the global raw switch.
   const payloadOk =
-    /cleanText:\s*!!shared\.index\.cleanText && !shared\.rawMarkdown/.test(clientSrc);
+    /cleanText:\s*!!eff\.cleanText && !shared\.rawMarkdown/.test(clientSrc);
   const switchOk =
     /checked:\s*!!shared\.index\.cleanText && !shared\.rawMarkdown/.test(clientSrc) &&
     /disabled:\s*!!shared\.rawMarkdown/.test(clientSrc) &&
@@ -714,18 +925,27 @@ if (!failed) {
 // ---- sticky section nav + provider status dots ----
 {
   const navOk =
-    clientSrc.includes('const voiceNav = react.createElement(') &&
+    clientSrc.includes('const sectionNav = react.createElement(TtsSelect') &&
+    clientSrc.includes('const jumpToSection = id =>') &&
     clientSrc.includes('"dsh-tts-sec-provider"') &&
+    clientSrc.includes('"dsh-tts-sec-profiles"') &&
     clientSrc.includes('"dsh-tts-sec-diag"') &&
     clientSrc.includes('"dsh-tts-sec-follow"') &&
     clientSrc.includes('"dsh-tts-sec-notify"') &&
+    clientSrc.includes('"dsh-tts-sec-disc"') &&
     clientSrc.includes('"dsh-tts-sec-prep"') &&
     clientSrc.includes('"dsh-tts-sec-data"') &&
-    /scrollIntoView\(\{ behavior: "smooth", block: "start" \}\)/.test(clientSrc);
+    clientSrc.includes('const [activeSection, setActiveSection] = react.useState(') &&
+    clientSrc.includes('className: "dsh-tts-toolbar"') &&
+    /for \(const \[, id\] of navSections\) \{/.test(clientSrc) &&
+    !/querySelectorAll\("\[id\^='dsh-tts-sec-'\]"\)/.test(clientSrc) &&
+    !clientSrc.includes('className: "dsh-tts-nav-pill"') &&
+    /el\.scrollIntoView\(\{ behavior: ttsPrefersReducedMotion\(\) \? "auto" : "smooth", block: "start" \}\)/.test(clientSrc);
   const dotOk =
     clientSrc.includes('const StatusDot = props =>') &&
     clientSrc.includes('const providerStatusFromChecks = checks =>') &&
-    (clientSrc.match(/createElement\(StatusDot, \{ state: providerStatus/g) || []).length === 7 &&
+    // 8 providers in this fork (upstream's 7 + Qwen3-TTS added by the fork)
+    (clientSrc.match(/createElement\(StatusDot, \{ state: providerStatus/g) || []).length === 8 &&
     /\.dsh-tts-sticky\{[^}]*position:sticky/.test(clientSrc) &&
     /\.dsh-tts-dot\[data-st=ok\]\{background:var\(--dsw-alias-state-success-primary/.test(clientSrc);
   const probeOk =
@@ -734,7 +954,9 @@ if (!failed) {
     clientSrc.includes('providerStatus: {}');
   const i18nOk =
     (clientSrc.match(/"status\.ok":/g) || []).length === 2 &&
-    (clientSrc.match(/"nav\.follow":/g) || []).length === 2;
+    (clientSrc.match(/"nav\.follow":/g) || []).length === 2 &&
+    (clientSrc.match(/"nav\.jump":/g) || []).length === 2 &&
+    (clientSrc.match(/"nav\.profiles":/g) || []).length === 2;
   check('sticky section nav + provider status dots wired to light probe',
     navOk && dotOk && probeOk && i18nOk,
     `nav=${navOk} dots=${dotOk} probe=${probeOk} i18n=${i18nOk}`);
@@ -934,13 +1156,24 @@ if (!failed) {
 // and a column flex list shrinks every row to a sliver (text clipped to dots).
 // The picker must portal to <body> and keep items at their natural height.
 {
-  const cssOk = /\.dsh-tts-disc-picker-item\{flex:none;min-height:30px;/.test(clientSrc)
+  const cssOk = /\.dsh-tts-disc-picker-item\{[^}]*flex:none[^}]*min-height:32px;/.test(clientSrc)
     && /\.dsh-tts-disc-picker\{position:fixed;inset:0;z-index:2147483000;/.test(clientSrc)
     && /\.dsh-tts-disc-picker-drives\{/.test(clientSrc)
-    && /\.dsh-tts-disc-picker-input\{/.test(clientSrc);
+    && /\.dsh-tts-disc-picker-input\{/.test(clientSrc)
+    && /\.dsh-tts-disc-picker-card\{[^}]*border-radius:var\(--dsw-radius-xl\)[^}]*box-shadow:var\(--dsw-elevation-prominent\)/.test(clientSrc);
   const portalOk = /reactDom\.createPortal\(layer, document\.body\)/.test(clientSrc);
+  const dialogOk = clientSrc.includes('const TtsDialog = props =>')
+    && /const focusables = \(\) => Array\.from\(card\.querySelectorAll\(/.test(clientSrc)
+    && /if \(e\.key === "Escape"\) \{/.test(clientSrc)
+    && /if \(e\.key !== "Tab"\) return;/.test(clientSrc)
+    && /document\.addEventListener\("focusin", onFocusIn, true\)/.test(clientSrc)
+    && /prev\.focus\(\{ preventScroll: true \}\)/.test(clientSrc)
+    && (clientSrc.match(/react\.createElement\(\s*TtsDialog,/g) || []).length === 3
+    && (clientSrc.match(/className: "dsh-tts-disc-picker"/g) || []).length === 1;
   check('directory picker: rows keep their height and the layer escapes the dialog stacking context',
     cssOk && portalOk, `css=${cssOk} portal=${portalOk}`);
+  check('plugin dialogs share TtsDialog: focus trap, Esc close, focus return, modal surface',
+    dialogOk, `dialog=${dialogOk}`);
 }
 
 // ---- scan results: installs separated, long weight lists folded -----------
@@ -965,6 +1198,29 @@ if (!failed) {
     && /shared\.applyProvider/.test(clientSrc)
     && /disc\.toast\.switchedModel/.test(clientSrc);
   check('model-scan actions toast + the candidate library explains itself and anchors', ok, `feedback=${ok}`);
+}
+
+// ---- discovery cards: quiet hierarchy + folded evidence/actions ------------
+{
+  const start = clientSrc.indexOf('const card = (c, index, primary, secondary) => {');
+  const end = clientSrc.indexOf('const pickerModal = () => {', start);
+  const body = start >= 0 && end > start ? clientSrc.slice(start, end) : '';
+  const cardOk = !!body
+    && (body.match(/badge\(/g) || []).length === 1
+    && /dsh-tts-disc-meta/.test(body) && /providerLabel\(c\), kindLabel\(c\), statusLabel\(c\)/.test(body)
+    && /dsh-tts-disc-ev-toggle/.test(body) && /openEvidence/.test(body)
+    && /t\("disc\.more"\)/.test(body) && /t\("disc\.moreLess"\)/.test(body)
+    && /dsh-tts-disc-more/.test(body) && /react\.createElement\(TtsButton, \{/.test(body)
+    && /const \[openEvidence, setOpenEvidence\] = react\.useState\(\{\}\)/.test(clientSrc)
+    && /const \[openMore, setOpenMore\] = react\.useState\(\{\}\)/.test(clientSrc)
+    && (clientSrc.match(/"disc\.evidence":/g) || []).length === 2
+    && (clientSrc.match(/"disc\.more":/g) || []).length === 2
+    && (clientSrc.match(/"disc\.moreLess":/g) || []).length === 2;
+  const cssOk = /\.dsh-tts-disc-path\{[^}]*-webkit-line-clamp:2/.test(clientSrc)
+    && /\.dsh-tts-disc-more\{/.test(clientSrc)
+    && /\.dsh-tts-disc-ev-toggle\[aria-expanded=true\]::before\{transform:rotate\(90deg\)\}/.test(clientSrc);
+  check('discovery cards show one confidence badge, muted metadata, folded evidence and secondary actions',
+    cardOk && cssOk, `card=${cardOk} css=${cssOk}`);
 }
 
 // ---- GSV voice library: health badges + record actions --------------------
@@ -1075,7 +1331,11 @@ if (!failed) {
     && /store\.setItem\(SETTINGS_KEY, JSON\.stringify\(data\)\);\s*lastSavedAt = Date\.now\(\);/.test(clientSrc);
   const uiOk = /const savedAtText = lastSavedAt/.test(clientSrc)
     && /className: "dsh-tts-saved"/.test(clientSrc)
-    && /previewBar,[\s\S]{0,900}saveIndicator,/.test(clientSrc);
+    && /key: lastSavedAt \|\| 0/.test(clientSrc)
+    && /\.dsh-tts-saved\{[^}]*position:absolute[^}]*top:calc\(100% \+ 8px\)/.test(clientSrc)
+    && /dsh-tts-saved-pop 2\.6s ease forwards/.test(clientSrc)
+    && !/savedJustNow|dsh-tts-saved-flash/.test(clientSrc)
+    && /searchBox,[\s\S]{0,200}sectionNav,[\s\S]{0,300}saveIndicator,/.test(clientSrc);
   const scopeOk = /let lastSavedScope = "";/.test(clientSrc)
     && /function saveSettings\(scope\)/.test(clientSrc)
     && /const saveScopeText = \(\) =>/.test(clientSrc)
@@ -1145,24 +1405,31 @@ if (!failed) {
   const spansOk = /const ttsChunkText = \(idx, total\) =>/.test(clientSrc)
     && /const sp = shared\.chunkSpans;/.test(clientSrc)
     && /const ttsChunkItems = \(\) =>/.test(clientSrc);
-  // Visible feedback: a dedicated class (distinct from the subtle follow
-  // highlight) plus a document-wide fallback and shorter needles for rendered
-  // markdown that differs from the spoken plain text.
-  const visibleOk = /\.dsh-tts-located\{background:rgba\(77,107,254,\.16\) !important/.test(clientSrc)
-    && /add\("dsh-tts-located"\)/.test(clientSrc)
-    && /querySelectorAll\("p,li,blockquote,pre,td,div,section"\)/.test(clientSrc)
-    && /for \(const n of \[20, 12, 8\]\)/.test(clientSrc)
-    && /let bestLen = Infinity;/.test(clientSrc)
-    && /dsh-tts-\(located\|sentence-active\|sentence-prev\)/.test(clientSrc)
-    && /if \(el\.querySelector && el\.querySelector\("\.dsh-tts-reading-overlay, \.dsh-tts-toast"\)\) return false;/.test(clientSrc);
+  // Visible feedback: heading outline (indented by level) + a range
+  // highlight on click; playback is never touched.
+  const visibleOk = /const ttsOutlineItems = \(\) =>/.test(clientSrc)
+    && /querySelectorAll\("h1,h2,h3,h4,h5,h6,p"\)/.test(clientSrc)
+    && /const ttsOutlineCurrent = items =>/.test(clientSrc)
+    && /_ttsSetHighlight\("dsh-tts-locate-hl", r\)/.test(clientSrc)
+    && /const ttsLocateOutline = item =>/.test(clientSrc)
+    && /data-level/.test(clientSrc);
   const uiOk = clientSrc.includes('className: "dsh-tts-reading-chunks"')
-    && clientSrc.includes('className: "dsh-tts-chunk-toggle"')
+    && clientSrc.includes('dsh-tts-player-btn dsh-tts-player-text')
+    && clientSrc.includes('"aria-expanded": chunkListOpen ? "true" : "false"')
     && clientSrc.includes('t("overlay.chunks")')
     && clientSrc.includes('t("overlay.chunkNote")')
     && /const \[chunkListOpen, setChunkListOpen\] = react\.useState\(false\)/.test(clientSrc);
+  const dismissOk = /const outlinePanelRef = react\.useRef\(null\)/.test(clientSrc)
+    && /document\.addEventListener\("pointerdown", onDown, true\)/.test(clientSrc)
+    && /e\.key !== "Escape"/.test(clientSrc)
+    && /const closeOutline = \(\) =>/.test(clientSrc)
+    && /role: "dialog"/.test(clientSrc)
+    && /"aria-current": isCur \? "location" : undefined/.test(clientSrc)
+    && /if \(outlineOpen\) return;/.test(clientSrc);
   check('paragraph directory locates text from exact spans without touching playback',
     ro && spansOk && uiOk && visibleOk,
     `readonly=${ro} spans=${spansOk} ui=${uiOk} visible=${visibleOk}`);
+  check('outline popover closes on Esc/outside and returns focus to its toggle', dismissOk);
 }
 
 // ---- small UX items: reset confirm, data folder, diag retry, preview memory
@@ -1195,7 +1462,7 @@ if (!failed) {
     && /\.dsh-tts-disc-picker-card\{width:100%;max-width:none;height:100%;max-height:100%/.test(clientSrc)
     && /\.dsh-tts-recent,\.dsh-tts-weights-actions,\.dsh-tts-weights-search,\.dsh-tts-weights-current,\.dsh-tts-note,\.dsh-tts-field-note,\.dsh-tts-svc-actions/.test(clientSrc)
     && /@media \(max-width:480px\)\{/.test(clientSrc)
-    && /\.dsh-tts-reading-overlay\{top:auto;bottom:84px/.test(clientSrc);
+    && /\.dsh-tts-reading-overlay\{top:auto;bottom:168px/.test(clientSrc);
   check('narrow screens stack labels, go full-screen in the picker, and move the reading bar',
     mediaOk, `media=${mediaOk}`);
 }
@@ -1252,14 +1519,150 @@ if (!failed) {
   const stickyOk = /\.dsh-tts-sticky\{[^}]*background:var\(--dsw-alias-bg-layer-1/.test(clientSrc)
     && !/\.dsh-tts-sticky\{[^}]*backdrop-filter/.test(clientSrc);
   const previewOk = clientSrc.includes('"dsh-tts-preview-input dsh-tts-preview-bar-input"')
-    && !clientSrc.includes("dsh-tts-sec-preview")
-    && !clientSrc.includes('"preview.title"');
+    && clientSrc.includes('const previewSection = react.createElement(')
+    && clientSrc.includes('t("preview.title")')
+    && !clientSrc.includes('"dsh-tts-sec-preview"')
+    && !/\.dsh-tts-sticky\{[^}]*preview/i.test(clientSrc);
   const iconOk = clientSrc.includes('settings.section.icon')
     && clientSrc.includes("data:image/png;base64,")
     && /id: "tts",\s*order: 25/.test(clientSrc);
-  check('picker copies the current path, sticky nav is opaque, preview moved to the bar, logo icon registered',
+  check('picker copies the current path, sticky nav is opaque, preview lives in its own card, logo icon registered',
     copyOk && stickyOk && previewOk && iconOk,
     `copy=${copyOk} sticky=${stickyOk} preview=${previewOk} icon=${iconOk}`);
+}
+
+// ---- selection chip must never cover DSH's own copy/quote toolbar (#14) ----
+{
+  const effect = effects.find(e => e.label === 'dsh-plugin-tts: selection read');
+  check('selection-read effect registered', !!effect, `labels=${effects.map(e => e.label).join(' | ')}`);
+  let dispose;
+  try { dispose = effect && effect.fn(); } catch (e) { check('selection-read effect installs listeners', false, String(e && e.message || e)); }
+  const mouseUp = pendingListeners.get('mouseup') || [];
+  check('selection-read effect listens for mouseup', mouseUp.length === 1, `handlers=${mouseUp.length}`);
+  const touchEnd = pendingListeners.get('touchend') || [];
+  const chipStyleOk = /\.dsh-tts-sel-btn\{[^}]*background:var\(--dsw-menu-surface-fill\)/.test(clientSrc)
+    && /\.dsh-tts-sel-btn\{[^}]*box-shadow:var\(--dsw-elevation-prominent\)/.test(clientSrc)
+    && !/#0B1526|#16233A/.test(clientSrc)
+    && clientSrc.includes('dsh-tts-sel-icon')
+    && touchEnd.length === 1;
+  check('selection chip is theme-aware, icon-labeled and supports touch selection', chipStyleOk,
+    `touchHandlers=${touchEnd.length}`);
+
+  const rafQueue = [];
+  let rafId = 0;
+  globalThis.window.requestAnimationFrame = cb => { rafQueue.push(cb); return ++rafId; };
+  const flush = () => { const q = rafQueue.splice(0); for (const cb of q) cb(); };
+  const rect = { left: 300, top: 130, width: 200, height: 20, right: 500, bottom: 150 };
+  const selection = {
+    toString: () => 'some selected text',
+    anchorNode: { nodeType: 3, parentElement: { tagName: 'P' } },
+    rangeCount: 1,
+    getRangeAt: () => ({ getBoundingClientRect: () => rect }),
+  };
+  globalThis.window.getSelection = () => selection;
+  const fire = () => { for (const fn of mouseUp) fn({ target: null }); };
+  const chip = () => appendedNodes.find(n => n.className === 'dsh-tts-sel-wrap');
+  const px = v => Number.parseFloat(String(v || '0'));
+  const barBox = { left: 700, top: 100, width: 120, height: 30, right: 820, bottom: 130 };
+  const bar = { style: { visibility: 'visible' }, getBoundingClientRect: () => barBox };
+
+  // First gesture: the host toolbar mounts AFTER mouseup. The deferred pass
+  // must move the chip beside it instead of leaving it on top.
+  mockBars = [];
+  fire();
+  const wrapEl = chip();
+  check('selection chip is built for a selection', !!wrapEl);
+  mockBars = [bar];
+  flush(); flush();
+  check('chip sits to the right of the host toolbar',
+    px(wrapEl.style.left) - 47 >= barBox.right + 10 - 1, `chipLeft=${px(wrapEl.style.left) - 47} toolbarRight=${barBox.right}`);
+  check('chip is vertically centred on the toolbar',
+    Math.abs(px(wrapEl.style.top) - (barBox.top + (barBox.height - 32) / 2)) <= 1, `top=${wrapEl.style.top}`);
+
+  // No host toolbar: fall back to the right end of the selection.
+  flush();
+  mockBars = [];
+  fire(); flush(); flush();
+  check('chip falls back to the right of the selection without a toolbar',
+    Math.abs(px(wrapEl.style.left) - (500 + 10 + 47)) <= 1 &&
+    Math.abs(px(wrapEl.style.top) - (130 - 42)) <= 1, `left=${wrapEl.style.left} top=${wrapEl.style.top}`);
+
+  // Near the viewport top it still goes below the selection, not off-screen.
+  Object.assign(rect, { left: 300, top: 40, width: 200, height: 20, right: 500, bottom: 60 });
+  fire(); flush(); flush();
+  check('chip goes below a selection near the viewport top', Math.abs(px(wrapEl.style.top) - 70) <= 1, `top=${wrapEl.style.top}`);
+
+  // Selection ending at the right edge is clamped inside the viewport.
+  Object.assign(rect, { left: 1000, top: 130, width: 180, height: 20, right: 1180, bottom: 150 });
+  fire(); flush(); flush();
+  check('chip stays inside the viewport at the right edge', px(wrapEl.style.left) + 47 <= 1200 - 8 + 1, `right=${px(wrapEl.style.left) + 47}`);
+
+  // A toolbar near the right edge must get the chip BELOW it, not clamped back
+  // on top of it — this is the case a naive viewport clamp would break.
+  const rightBar = { left: 1030, top: 100, width: 120, height: 30, right: 1150, bottom: 130 };
+  mockBars = [{ style: { visibility: 'visible' }, getBoundingClientRect: () => rightBar }];
+  Object.assign(rect, { left: 900, top: 130, width: 200, height: 20, right: 1100, bottom: 150 });
+  fire(); flush(); flush();
+  const leftEdge = px(wrapEl.style.left) - 47;
+  const topEdge = px(wrapEl.style.top);
+  check('chip drops below a toolbar near the right edge instead of overlapping',
+    topEdge >= rightBar.bottom + 8 - 1 && !(leftEdge < rightBar.right && leftEdge + 94 > rightBar.left && topEdge < rightBar.bottom && topEdge + 32 > rightBar.top),
+    `chip=[${leftEdge},${topEdge}] bar=[${rightBar.left},${rightBar.top},${rightBar.right},${rightBar.bottom}]`);
+
+  // A hidden toolbar is not an anchor.
+  mockBars = [{ style: { visibility: 'hidden' }, getBoundingClientRect: () => barBox }];
+  Object.assign(rect, { left: 300, top: 130, width: 200, height: 20, right: 500, bottom: 150 });
+  fire(); flush(); flush();
+  check('a hidden host toolbar is ignored', Math.abs(px(wrapEl.style.left) - 557) <= 1, `left=${wrapEl.style.left}`);
+
+  if (typeof dispose === 'function') { try { dispose(); } catch (e) {} }
+}
+
+// ---- motion + focus polish: reduced-motion fallbacks and focus-visible coverage ----
+{
+  const rmOk = /@media \(prefers-reduced-motion:reduce\)\{/.test(clientSrc)
+    && /\.dsh-tts-eq-bar\{animation:none !important;height:9px\}/.test(clientSrc)
+    && /\.dsh-tts-spinner\{animation:dsh-tts-spin 1\.6s linear infinite !important\}/.test(clientSrc)
+    && /\.dsh-tts-saved\{animation:dsh-tts-saved-hold 2\.6s linear forwards !important\}/.test(clientSrc)
+    && /function ttsPrefersReducedMotion\(\)/.test(clientSrc)
+    && (clientSrc.match(/ttsPrefersReducedMotion\(\) \? "auto" : "smooth"/g) || []).length >= 4;
+  const focusOk = ['.dsh-tts-action:focus-visible{', '.dsh-tts-follow-pill:focus-visible{', '.dsh-tts-toast-action:focus-visible,.dsh-tts-toast-close:focus-visible{', '.dsh-tts-diag-retry:focus-visible{', '.dsh-tts-btn:focus-visible{', '.dsh-tts-player-btn:focus-visible{', '.dsh-tts-auto-pill:focus-visible{', '.dsh-tts-outline-close:focus-visible{', '.dsh-tts-sel-btn:focus-visible{']
+    .every(r => clientSrc.includes(r));
+  check('reduced-motion fallbacks + focus-visible rings cover custom interactive controls', rmOk && focusOk,
+    `reducedMotion=${rmOk} focus=${focusOk}`);
+}
+
+// ---- chunk-progress notifications are isolated from the heavy settings tree ----
+{
+  const statusStart = clientSrc.indexOf('function TtsPreviewStatus(props)');
+  const statusEnd = clientSrc.indexOf('// ---------- 1) input.left', statusStart);
+  const statusBody = statusStart >= 0 && statusEnd > statusStart ? clientSrc.slice(statusStart, statusEnd) : '';
+  const ok = /function notify\(topic\)/.test(clientSrc)
+    && /fn\.__ttsIgnore && fn\.__ttsIgnore\.indexOf\(topic\) >= 0/.test(clientSrc)
+    && (clientSrc.match(/notify\("chunk"\)/g) || []).length >= 4
+    && /useSharedForce\(\{ ignore: \["chunk"\] \}\)/.test(clientSrc)
+    && !!statusBody && /useSharedForce\(\)/.test(statusBody) && /shared\.chunkProgress/.test(statusBody)
+    && clientSrc.includes('react.createElement(TtsPreviewStatus, { playing: isPreviewPlaying })');
+  check('chunk progress isolates re-renders to a tiny preview status subscriber', ok, `isolated=${ok}`);
+}
+
+// ---- shared tooltip layer: hover + keyboard focus, no CSS pseudo / clipping ----
+{
+  const cssOk = /"\.dsh-tts-tooltip\{[^}]*position:fixed[^}]*z-index:4000/.test(clientSrc)
+    && /role", "tooltip"/.test(clientSrc)
+    && !/\[data-tts-tip\]:hover::after/.test(clientSrc)
+    && !/\[data-tts-tip\]:hover::before/.test(clientSrc);
+  const jsOk = /ctx\.effect\(setupTtsTooltips, "dsh-plugin-tts: tooltips"\)/.test(clientSrc)
+    && /document\.addEventListener\("pointerover", onOver, true\)/.test(clientSrc)
+    && /document\.addEventListener\("focusin", onFocusIn, true\)/.test(clientSrc)
+    && /document\.addEventListener\("focusout", onFocusOut, true\)/.test(clientSrc)
+    && /el\.setAttribute\("aria-describedby", "dsh-tts-tooltip"\)/.test(clientSrc)
+    && /Date\.now\(\) - lastPointerAt < 600/.test(clientSrc)
+    && /if \(e\.key === "Escape"\) hide\(\);/.test(clientSrc)
+    && /window\.addEventListener\("scroll", onScroll, true\)/.test(clientSrc)
+    && !/title: t\("follow\.resumeTip"\)/.test(clientSrc);
+  check('tooltips use a fixed portal layer for hover/focus, clamp to viewport and retire the CSS pseudo tooltip',
+    cssOk && jsOk, `css=${cssOk} js=${jsOk}`);
 }
 
 const failedCount = results.filter(r => !r.ok).length;

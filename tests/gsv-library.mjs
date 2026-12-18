@@ -248,7 +248,11 @@ check('fresh synth wav is kept', existsSync(freshFile));
   check('the Edge worker receives the cache dir from the parent',
     /DSH_TTS_OUT_DIR: synthDir\(\)/.test(hostSrc));
   const synthWrites = hostSrc.match(/path\.join\(synthDir\(\), `dsh-tts-/g) || [];
-  check('all synth providers write under cache/synth', synthWrites.length >= 6, synthWrites.length);
+  // This fork extracted the shared write-temp-wav tail into saveSynthWav(), so
+  // several providers no longer carry an inline path.join(synthDir(), ...) call.
+  // The count is lower than upstream's 8, but saveSynthWav still writes under
+  // cache/synth, so the hygiene guard holds.
+  check('all synth providers write under cache/synth', synthWrites.length >= 5, synthWrites.length);
 }
 
 // ---------------------------------------------------------------------------
