@@ -102,6 +102,145 @@ const audioRoute = routes.find((r) => r.kind === 'prefix' && r.path === '/dsh-tt
 
 check('plugin registers two routes', speakRoute !== undefined && audioRoute !== undefined);
 
+// Route lifecycle / HMR regression coverage (issue #18):
+// - every route registration must be attached to ctx.effect immediately, so
+//   disposing the plugin removes all 59 routes (the old code leaked the 13
+//   routes that were never bound to ctx.effect);
+// - apply -> dispose -> apply on the same host route table must not throw
+//   duplicate exact route;
+// - upgrading from a broken old build whose 13 unbound routes were already
+//   left in the host's exact-route Map must reclaim those own-namespace routes
+//   instead of failing the update (one-time legacy recovery);
+// - if a later register() throws mid-apply, every earlier route registered by
+//   that failed apply must unwind when the failed scope is disposed.
+{
+  // Mirrors @deepseek-ai/dsh-host-webserver: Map-backed exact/prefix tables and
+  // the duplicate-route fence. `host` persists across plugin generations.
+  function makeHost() {
+    return { exact: new Map(), prefixes: new Map() };
+  }
+  function hostRoutes(host) {
+    return [...host.exact.values(), ...host.prefixes.values()];
+  }
+  function scopedCtx(host, failPath) {
+    const effects = [];
+    return {
+      get(name) {
+        if (name !== 'webServer') return undefined;
+        return {
+          exact: host.exact,
+          prefixes: host.prefixes,
+          register(route) {
+            if (failPath && route.path === failPath) throw new Error(`simulated register failure: ${route.path}`);
+            const table = route.kind === 'exact' ? host.exact : host.prefixes;
+            if (table.has(route.path)) throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`);
+            table.set(route.path, route);
+            return () => { if (table.get(route.path) === route) table.delete(route.path); };
+          },
+        };
+      },
+      // Run route effects right away like cordis; skip the Edge worker warm-up
+      // so repeated scoped applies in this test don't touch the shared pool
+      // that the rest of the smoke suite is using.
+      effect(fn, label) {
+        if (typeof label === 'string' && /edge pool/.test(label)) return;
+        const disposer = fn?.();
+        if (typeof disposer === 'function') effects.push(disposer);
+      },
+      on() { return () => {}; },
+      dispose() {
+        while (effects.length) {
+          const d = effects.pop();
+          try { d(); } catch (e) { /* keep unwinding */ }
+        }
+      },
+    };
+  }
+
+  const host = makeHost();
+  const c1 = scopedCtx(host);
+  plugin.apply(c1);
+  const total = hostRoutes(host).length;
+  const exact = host.exact.size;
+  check('route scope: full apply registers all routes through ctx.effect',
+    total === 60 && exact === 59 && host.prefixes.size === 1, `total=${total} exact=${exact}`);
+  c1.dispose();
+  check('route scope: disposing removes every route (no leaked route disposer)',
+    hostRoutes(host).length === 0 && host.exact.size === 0 && host.prefixes.size === 0,
+    `left=${hostRoutes(host).length}`);
+
+  // Hot reload on the same host route table: old scope disposed, new apply.
+  let reloadThrew = null;
+  let reloadRoutes = -1;
+  const c2 = scopedCtx(host);
+  try {
+    plugin.apply(c2);
+    reloadRoutes = hostRoutes(host).length;
+    c2.dispose();
+    const c3 = scopedCtx(host);
+    plugin.apply(c3);
+    reloadRoutes = hostRoutes(host).length;
+    c3.dispose();
+  } catch (e) {
+    reloadThrew = String((e && e.message) || e);
+  }
+  check('route scope: apply -> dispose -> apply hot reload succeeds',
+    reloadThrew === null && reloadRoutes === 60 && hostRoutes(host).length === 0,
+    `threw=${reloadThrew} routes=${reloadRoutes} left=${hostRoutes(host).length}`);
+
+  // One-time legacy recovery: simulate the 13 routes an old <=0.13.0 instance
+  // left behind after its scope disposed, then apply the fixed plugin on top.
+  const legacyPaths = [
+    '/dsh-tts-api/services', '/dsh-tts-api/service-save', '/dsh-tts-api/service-start',
+    '/dsh-tts-api/service-stop', '/dsh-tts-api/data-dir', '/dsh-tts-api/open-data-dir',
+    '/dsh-tts-api/cache-info', '/dsh-tts-api/cache-clear', '/dsh-tts-api/gsv-fs-list',
+    '/dsh-tts-api/gsv-fs-stat', '/dsh-tts-api/gsv-refs-upload', '/dsh-tts-api/gsv-probe',
+    '/dsh-tts-api/service-suggest',
+  ];
+  const staleHandlers = legacyPaths.map(path => ({ kind: 'exact', path, handler() {} }));
+  legacyPaths.forEach((path, i) => host.exact.set(path, staleHandlers[i]));
+  const cLegacy = scopedCtx(host);
+  let legacyThrew = '';
+  try { plugin.apply(cLegacy); } catch (e) { legacyThrew = String((e && e.message) || e); }
+  const legacyReplaced = legacyPaths.every(p => host.exact.has(p) && !staleHandlers.includes(host.exact.get(p)));
+  check('route scope: leaked legacy routes are reclaimed on upgrade instead of blocking enable',
+    legacyThrew === '' && hostRoutes(host).length === 60 && legacyReplaced,
+    `threw=${legacyThrew} total=${hostRoutes(host).length} replaced=${legacyReplaced}`);
+  cLegacy.dispose();
+  check('route scope: reclaimed legacy routes get proper cleanup on next dispose',
+    hostRoutes(host).length === 0, `left=${hostRoutes(host).length}`);
+
+  // Partial apply failure: a non-duplicate register error at a mid-list route
+  // must unwind every earlier route registered by that failed apply.
+  const cBad = scopedCtx(host, '/dsh-tts-api/rvc-config');
+  let failMessage = '';
+  try {
+    plugin.apply(cBad);
+  } catch (e) {
+    failMessage = String((e && e.message) || e);
+  }
+  cBad.dispose(); // cordis disposes the failed fiber scope
+  check('route scope: mid-apply register failure unwinds earlier routes',
+    /simulated register failure/.test(failMessage) && hostRoutes(host).length === 0,
+    `msg=${failMessage.slice(0, 60)} left=${hostRoutes(host).length}`);
+
+  // Rollback-friendly sweep: legacy leftovers are removed before registering
+  // anything, so even a failed new apply leaves a clean table for the previous
+  // version's rollback enable.
+  host.exact.set('/dsh-tts-api/services', { kind: 'exact', path: '/dsh-tts-api/services', handler() {} });
+  const cBad2 = scopedCtx(host, '/dsh-tts-api/rvc-config');
+  let failMessage2 = '';
+  try {
+    plugin.apply(cBad2);
+  } catch (e) {
+    failMessage2 = String((e && e.message) || e);
+  }
+  cBad2.dispose();
+  check('route scope: failed apply leaves a clean table for rollback enable',
+    /simulated register failure/.test(failMessage2) && hostRoutes(host).length === 0,
+    `msg=${failMessage2.slice(0, 60)} left=${hostRoutes(host).length}`);
+}
+
 // Package identity consistency: the loader entry name (cordis.patch.yml)
 // and the browser bundle id (lib/client.js) must both equal package.json's
 // name. A stale name here ships a package that crashes dsh web at boot
@@ -837,6 +976,76 @@ if (speakRoute && audioRoute) {
     // short text: single chunk, unchanged semantics
     const r4 = splitText('你好。', 30);
     check('splitText: short text stays one chunk', r4.length === 1 && r4[0] === '你好。', JSON.stringify(r4));
+
+    // Issue #19: paths / file names / hyphenated identifiers stay atomic, and
+    // sentence spacing survives splitting without losing repeated punctuation.
+    const t5 = 'Open C:\\repo\\src\\index.mjs now, then call /api/tts/voices, read dsh-tts-bridge notes and check settings.json.';
+    const r5 = splitText(t5, 16);
+    check('splitText: Windows path never split mid-token (separators spoken as spaces)',
+      r5.every(p => !p.includes('index.mjs') || /^C: repo src index\.mjs$/.test(p)), JSON.stringify(r5));
+    check('splitText: Unix path never split mid-token',
+      r5.every(p => !p.includes('/api/') || p.includes('/api/tts/voices')), JSON.stringify(r5));
+    check('splitText: hyphenated identifier never split mid-token',
+      r5.every(p => !p.includes('dsh-') || p.includes('dsh-tts-bridge')), JSON.stringify(r5));
+    check('splitText: file name never split mid-token',
+      r5.every(p => !p.includes('settings.') || p.includes('settings.json')), JSON.stringify(r5));
+    check('splitText: spanParts still walks the original backslashes of Windows paths',
+      Array.isArray(plugin.__test.spanParts(t5, r5)) && plugin.__test.spanParts(t5, r5).length === r5.length,
+      JSON.stringify(plugin.__test.spanParts(t5, r5)));
+
+    const r5b = splitText(t5, 30);
+    check('splitText: restored-length budget keeps chunks <= maxChars when atoms fit',
+      r5b.length > 1 && r5b.every(p => p.length <= 30), `lengths=${r5b.map(p => p.length).join(',')}`);
+
+    const r6 = splitText('Hello world. This is a test.', 80);
+    check('splitText: sentence spacing preserved (ASCII edge)',
+      r6.length === 1 && r6[0] === 'Hello world. This is a test.', JSON.stringify(r6));
+    const r6b = splitText('This is a fairly long sentence, with commas, and spaces, that should stay readable when chunked.', 30);
+    check('splitText: comma spacing preserved inside a long sentence',
+      r6b.some(p => p.includes('commas, and')) && r6b.every(p => !/,\S/.test(p)), JSON.stringify(r6b));
+    check('splitText: comma-split parts still span-mapped',
+      Array.isArray(plugin.__test.spanParts('This is a fairly long sentence, with commas, and spaces, that should stay readable when chunked.', r6b)));
+
+    const r7 = splitText('What?! Really. Hello... Next.', 8);
+    check('splitText: repeated punctuation preserved (?!/... not dropped)',
+      r7.join(' ') === 'What?! Really. Hello... Next.' && r7.every(p => p.length <= 8), JSON.stringify(r7));
+    check('splitText: punctuation-only parts still span-mapped',
+      Array.isArray(plugin.__test.spanParts('What?! Really. Hello... Next.', r7)));
+
+    const r8 = splitText('Please open C:\\repo\\src\\index.mjs. Then run tests.', 80);
+    check('splitText: sentence period after Windows path stays outside the atom',
+      r8.length === 1 && r8[0] === 'Please open C: repo src index.mjs. Then run tests.', JSON.stringify(r8));
+
+    const overAtom = splitText('C:\\repo\\src\\index.mjs。 你好。', 16);
+    check('splitText: over-cap atom keeps trailing punctuation and next sentence stays span-mapped',
+      overAtom.length === 2 && overAtom[0] === 'C: repo src index.mjs。' && overAtom[1] === '你好。' &&
+      Array.isArray(plugin.__test.spanParts('C:\\repo\\src\\index.mjs。 你好。', overAtom)),
+      JSON.stringify(overAtom));
+
+    const urlQuery = splitText('See https://example.com/a.b?x=1&y=2 now.', 80);
+    check('splitText: URL query string stays in one atom and sentence period stays outside',
+      urlQuery.length === 1 && urlQuery[0] === 'See https://example.com/a.b?x=1&y=2 now.', JSON.stringify(urlQuery));
+
+    const r9 = splitText('Use \\n for newline and \\d+ regex.', 80);
+    check('splitText: non-path backslashes are left untouched',
+      r9.length === 1 && r9[0] === 'Use \\n for newline and \\d+ regex.', JSON.stringify(r9));
+
+    const rel = splitText('Read lib\\index.mjs, edit src/app.ts and ./scripts/run.sh, open \\\\server\\share\\a.exe.', 12);
+    check('splitText: relative Windows/Unix paths and UNC paths stay atomic',
+      rel.every(p => !p.includes('lib\\') || p.includes('lib index.mjs')) &&
+      rel.every(p => !p.includes('src/') || p.includes('src/app.ts')) &&
+      rel.every(p => !p.includes('./') || p.includes('./scripts/run.sh')) &&
+      rel.every(p => !p.includes('server') || p.includes('server share a.exe')) &&
+      rel.every(p => p === p.trim()),
+      JSON.stringify(rel));
+    check('splitText: spans still walk relative/UNC paths after separator normalization',
+      Array.isArray(plugin.__test.spanParts('Read lib\\index.mjs, edit src/app.ts and ./scripts/run.sh, open \\\\server\\share\\a.exe.', rel)));
+
+    const emo = splitText('😀'.repeat(30) + '。', 9);
+    check('splitText: emoji surrogate pairs stay intact and span-mapped',
+      emo.every(p => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(p)) &&
+      Array.isArray(plugin.__test.spanParts('😀'.repeat(30) + '。', emo)),
+      JSON.stringify(emo.map(p => p.length)));
 
     // spanParts (scroll-follow P1-3): per-part char spans walk the source in
     // order; concatenated span slices reproduce the text minus whitespace.
